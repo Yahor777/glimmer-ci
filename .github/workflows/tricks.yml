@@ -1,0 +1,38 @@
+# Training-free quantization tricks on layer 24 (CPU). Runs on push to branch gha-run.
+# Each matrix job writes one JSON and pushes it to its own branch gha-results/<cfg>.
+name: tricks-l24
+on:
+  push:
+    branches: [gha-run]
+permissions:
+  contents: write
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        cfg: ["12 0 0 0", "12 1 0 0", "12 0 3 0", "12 0 0 1"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with: {ref: data-l24, path: data}
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.11"}
+      - run: pip install -q numpy gguf && pip install -q torch --index-url https://download.pytorch.org/whl/cpu
+      - run: python -I tools/gha/fetch_tensors.py "https://huggingface.co/bartowski/Muse-Glimmer-1.5-30B-GGUF/resolve/main/Muse-Glimmer-1.5-30B-Q8_0.gguf" raw 'blk\.24\.ffn_(gate|up|down)\.weight'
+      - name: run
+        run: |
+          set -- ${{ matrix.cfg }}
+          TAG="T$1_two$2_lloyd$3_ols$4"; echo "TAG=$TAG" >> $GITHUB_ENV
+          nproc; free -g
+          RAW_DIR=raw XTRAIN=data/x_24_train.f16 XTEST=data/x_24_test.f16 OUT_JSON=tricks_L24_$TAG.json TWO=$2 LLOYD=$3 OLS=$4 \
+            python -I experiments/trellis_tricks.py $1 2>&1 | tee run.log
+      - name: push result
+        if: always()
+        run: |
+          mkdir -p /tmp/res && cp -f tricks_L24_*.json run.log /tmp/res/ 2>/dev/null || true
+          git config user.name gha-bot && git config user.email gha-bot@users.noreply.github.com
+          git checkout --orphan "gha-results/$TAG" && git rm -rqf . && cp /tmp/res/* . && git add -A
+          git commit -qm "result $TAG" && git push -f origin "gha-results/$TAG"
